@@ -33,6 +33,19 @@ htmlcov/
 scratch_*
 *.log
 
+# --- Frontend (web/) ---------------------------------------------------------
+# Local test tool: dependencies, build output and the files `next dev` /
+# `next build` regenerate on every run are never committed. package-lock.json
+# IS committed. `web/.env.local` is already covered by `.env.*` above, and
+# `!.env.example` keeps `web/.env.example` trackable.
+web/node_modules/
+web/.next/
+web/out/
+*.tsbuildinfo
+web/next-env.d.ts
+# `next dev` regenerates this guidance file on every start.
+web/AGENTS.md
+
 # --- IDEs / editors ---------------------------------------------------------
 .idea/
 .vscode/

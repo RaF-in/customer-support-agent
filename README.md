@@ -39,6 +39,58 @@ uv run uvicorn app.main:app --reload
 # Interactive docs: http://127.0.0.1:8000/docs
 ```
 
+## Frontend (local test tool)
+
+A minimal Next.js app in `web/` for exercising every backend workflow from a
+browser: document ingestion on `/` and streaming chat on `/chat`. The browser
+talks only to a Next.js pass-through route (`/api/tenants/{tenantId}/...`),
+which forwards each request to FastAPI and relays the response unchanged — so
+there is no CORS setup, and no backend setting other than the backend's URL
+is read by the frontend. There is no authentication: the tenant is typed on the
+page, and the dev server listens on `127.0.0.1` only.
+
+```bash
+# 1. Node — the version pinned in web/.nvmrc, selected through nvm
+cd web && nvm use
+
+# 2. Install dependencies (package-lock.json is committed)
+npm install
+
+# 3. Only when the backend is not at http://127.0.0.1:8000:
+cp .env.example .env.local          # then edit API_BASE_URL
+
+# 4. Start the dev server on http://127.0.0.1:3000 (the API server runs first)
+npm run dev
+```
+
+| Setting | Default | Purpose |
+|---------|---------|---------|
+| `API_BASE_URL` | `http://127.0.0.1:8000` | Where the pass-through forwards; read on the server only |
+
+When FastAPI cannot be reached, the pass-through answers
+`502 {"detail": "backend unreachable"}` — the only response it creates itself.
+
+**Pages**
+
+- **`/`** — ingestion: upload, the document table, document detail / delete, search.
+- **`/chat`** — chat: the reply streams in token by token (Server-Sent Events)
+  with a live progress strip, a collapsible raw event log and the approvals panel.
+
+**Stream endpoints** the chat page uses (added beside the existing endpoints,
+which stay unchanged):
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| POST | `/tenants/{t}/conversations/stream` | Start a conversation and stream its first turn |
+| POST | `/tenants/{t}/conversations/{id}/messages/stream` | Stream one turn on an existing conversation |
+
+Events on both: `accepted`, `route`, `plan`, `workflow_started`,
+`workflow_finished`, `approval_pending`, `reply_delta`, then exactly one of
+`done` / `error`.
+
+There are no committed frontend tests. The checks are `npx tsc --noEmit`,
+`npm run lint` and `npm run build`, run in `web/`.
+
 ## Configuration
 
 All configuration is typed in `src/app/infrastructure/settings.py` and read from
