@@ -16,6 +16,7 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.domain.enums import TurnOutcome
+from app.graphs.orchestrator.events import stream_reply
 from app.graphs.orchestrator.state import OrchestratorState
 from app.graphs.runtime import run_workflow
 
@@ -44,20 +45,24 @@ async def direct_reply_node(state: OrchestratorState) -> dict[str, Any]:
     """Small talk / meta questions / out-of-contract fallback (CR-R6)."""
     model = get_chat_model("generator")
     try:
-        message = await model.ainvoke(
+        # The reply streams piece by piece (each a ``reply_delta`` event);
+        # the try must wrap the whole loop — a failure on any piece lands
+        # in the same static fallback as a failed non-streaming call.
+        reply = "".join(
             [
-                SystemMessage(_DIRECT_SYSTEM),
-                HumanMessage(
-                    f"Conversation so far:\n"
-                    f"{state.get('history_text') or _HISTORY_START}\n\n"
-                    f"Customer message: {state['message']}"
-                ),
+                piece
+                async for piece in stream_reply(
+                    model,
+                    [
+                        SystemMessage(_DIRECT_SYSTEM),
+                        HumanMessage(
+                            f"Conversation so far:\n"
+                            f"{state.get('history_text') or _HISTORY_START}\n\n"
+                            f"Customer message: {state['message']}"
+                        ),
+                    ],
+                )
             ]
-        )
-        reply = (
-            message.content
-            if isinstance(message.content, str)
-            else str(message.content)
         )
     except Exception:
         logger.warning(

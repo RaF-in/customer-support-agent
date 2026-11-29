@@ -25,6 +25,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.domain.enums import TurnOutcome
 from app.graphs.base.state import WorkflowResult, WorkflowStatus
+from app.graphs.orchestrator.events import stream_reply
 from app.graphs.orchestrator.executor import TodoList, output_text
 from app.graphs.orchestrator.state import OrchestratorState
 from app.infrastructure.llm.factory import get_chat_model
@@ -104,20 +105,25 @@ async def _generate(
     ``compose_reply`` and ``compose_final``."""
     model = get_chat_model("generator")
     try:
-        message = await model.ainvoke(
+        # The reply streams piece by piece (each a ``reply_delta`` event);
+        # the try wraps the whole loop, so a failure on any piece lands in
+        # the same static fallback as a failed non-streaming call.
+        return "".join(
             [
-                SystemMessage(system),
-                HumanMessage(
-                    f"Conversation so far:\n{history_text or _HISTORY_START}\n\n"
-                    f"{_MEMORY_BLOCK_HEADER}\n{_memory_text(memories)}\n\n"
-                    f"{user}"
-                ),
+                piece
+                async for piece in stream_reply(
+                    model,
+                    [
+                        SystemMessage(system),
+                        HumanMessage(
+                            "Conversation so far:\n"
+                            f"{history_text or _HISTORY_START}\n\n"
+                            f"{_MEMORY_BLOCK_HEADER}\n{_memory_text(memories)}\n\n"
+                            f"{user}"
+                        ),
+                    ],
+                )
             ]
-        )
-        return (
-            message.content
-            if isinstance(message.content, str)
-            else str(message.content)
         )
     except Exception:
         logger.warning("reply composition failed; static fallback used",

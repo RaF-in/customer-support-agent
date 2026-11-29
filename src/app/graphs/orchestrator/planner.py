@@ -32,6 +32,7 @@ from typing import Any, Optional
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.graphs.orchestrator.catalog import build_catalog
+from app.graphs.orchestrator.events import stream_reply
 from app.graphs.registry import WORKFLOW_REGISTRY
 from app.infrastructure.llm.factory import get_chat_model
 from app.infrastructure.settings import Settings
@@ -306,21 +307,26 @@ async def exhaustion_reply(
     v1)."""
     model = get_chat_model("generator")
     try:
-        response = await model.ainvoke(
+        # The reply streams piece by piece (each a ``reply_delta`` event);
+        # the try wraps the whole loop, so a failure on any piece lands in
+        # the same static fallback as a failed non-streaming call.
+        return "".join(
             [
-                SystemMessage(_EXHAUSTION_SYSTEM),
-                HumanMessage(
-                    f"Conversation so far:\n{history_text or _HISTORY_START}\n\n"
-                    f"{_MEMORY_BLOCK_HEADER}\n{_memory_text(memories)}\n\n"
-                    f"Customer's request that could not be planned: {message}\n"
-                    "Write the apology."
-                ),
+                piece
+                async for piece in stream_reply(
+                    model,
+                    [
+                        SystemMessage(_EXHAUSTION_SYSTEM),
+                        HumanMessage(
+                            "Conversation so far:\n"
+                            f"{history_text or _HISTORY_START}\n\n"
+                            f"{_MEMORY_BLOCK_HEADER}\n{_memory_text(memories)}\n\n"
+                            f"Customer's request that could not be planned: "
+                            f"{message}\nWrite the apology."
+                        ),
+                    ],
+                )
             ]
-        )
-        return (
-            response.content
-            if isinstance(response.content, str)
-            else str(response.content)
         )
     except Exception:
         logger.warning(
