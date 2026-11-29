@@ -70,12 +70,24 @@ is the documented pressure lever). Extraction never retries (one call,
 decision 2), never delays or breaks a turn (the reply is already committed
 and the turn lock already released), and logs exactly one ids-and-counts
 line per run.
+
+The streaming half (test-frontend A6) is not a second turn: ``_run_turn``
+takes an optional event sink, and with one the same graph run is iterated
+instead of invoked — node boundaries become ``route`` / ``plan`` events and
+the graph's own custom events pass through — while everything around the
+graph call (lock scope, drafts, the single-transaction persist, the two
+post-commit hooks above) is the very same code. With no sink nothing
+differs from before. The sink, the turn task that survives its reader, and
+the ``accepted`` / ``done`` / ``error`` envelope live in
+``application/turn_events.py``, which is the only module that imports this
+one's turn functions for streaming; this module never imports it back.
 """
 
 import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Callable
 from typing import Any, Literal, Optional, Union
 from uuid import UUID
 
@@ -137,9 +149,27 @@ class ConversationTurnResult(TurnResult):
     """``TurnResult`` + the workflow name behind the turn — the ARCH HTTP
     contract's ``workflow?`` observability field. ``state.py``'s
     ``TurnResult`` (T4's file) stays untouched; this subclass satisfies the
-    library contract while letting the API surface name the workflow."""
+    library contract while letting the API surface name the workflow.
+    ``pending_request_id`` is the gated run's request when this turn paused
+    for a human — what the stream's ``done`` event carries (the non-stream
+    ``TurnResponse`` never read it, so its shape is unchanged)."""
 
     workflow: Optional[str] = None
+    pending_request_id: Optional[UUID] = None
+
+
+# What ``_run_turn`` calls to publish one turn event: the wire contract's
+# ``event`` name and its JSON-safe ``data`` fields. The sink itself is the
+# streaming module's (``application/turn_events.py``) and is passed in —
+# this module never imports it.
+TurnEventSink = Callable[[str, dict[str, Any]], None]
+
+# The graph's custom events that are the wire contract (written by
+# ``orchestrator/events.py``); any other custom payload is not forwarded,
+# so the stream can never grow an event the contract does not name.
+_FORWARDED_EVENTS = frozenset(
+    {"reply_delta", "workflow_started", "workflow_finished", "approval_pending"}
+)
 
 
 # Compile-once orchestrator graph cache (the ``runtime._compiled_graphs``
@@ -682,13 +712,88 @@ async def _extract_memories(
         )
 
 
+async def _run_graph_with_events(
+    graph: CompiledStateGraph,
+    seed: dict[str, Any],
+    config: dict[str, Any],
+    events: TurnEventSink,
+) -> dict[str, Any]:
+    """``_run_turn``'s streaming branch: the same graph run, iterated
+    (test-frontend A6). Returns the final state, exactly what ``ainvoke``
+    would have returned, so everything after the graph call is shared.
+
+    Three stream modes: ``custom`` is the graph's own explicit events
+    (reply pieces, workflow progress) and pass through by name; ``updates``
+    are node boundaries — only ``route`` and ``validate`` become events
+    (``route`` and ``plan``), every other node's update is silent;
+    ``values`` carries the state after each step, whose last emission is
+    the final state. On the valid path the validated plan replaces the
+    working one and no longer carries the attempt count, so ``attempts`` is
+    taken from the most recent ``planner`` update."""
+    final: dict[str, Any] = dict(seed)
+    attempts = 0
+    async for mode, payload in graph.astream(
+        seed, config=config, stream_mode=["updates", "custom", "values"]
+    ):
+        if mode == "values":
+            final = payload
+        elif mode == "custom":
+            name = payload.get("name")
+            if name in _FORWARDED_EVENTS:
+                events(name, payload.get("data") or {})
+        else:
+            for node, update in payload.items():
+                if not isinstance(update, dict):
+                    continue
+                if node == "route":
+                    classification = update.get("classification") or {}
+                    events(
+                        "route",
+                        {
+                            "outcome": classification.get("outcome"),
+                            "workflow": classification.get("workflow"),
+                        },
+                    )
+                elif node == "planner":
+                    attempts = (update.get("plan") or {}).get("attempts", attempts)
+                elif node == "validate":
+                    plan = update.get("plan") or {}
+                    steps = plan.get("steps") or []
+                    events(
+                        "plan",
+                        {
+                            "attempts": attempts,
+                            "valid": bool(steps),
+                            "exhausted": bool(plan.get("exhausted")),
+                            "steps": [
+                                {
+                                    "number": step["number"],
+                                    "workflow": step["workflow"],
+                                    "input": step["input"],
+                                }
+                                for step in steps
+                            ],
+                        },
+                    )
+    return final
+
+
 async def _run_turn(
-    tenant_id: str, conversation_id: UUID, message: str
+    tenant_id: str,
+    conversation_id: UUID,
+    message: str,
+    events: Optional[TurnEventSink] = None,
 ) -> ConversationTurnResult:
     """One serialized turn under the advisory lock: header check (no oracle)
     → transcript → card fetch → history/streak/memories seeding → graph →
     ONE-transaction persist. Any exception outside the business errors maps
-    to the single user-meaningful error (CR-N1)."""
+    to the single user-meaningful error (CR-N1).
+
+    ``events`` is the optional turn-event sink (test-frontend A6): with
+    none, the graph call is the plain ``ainvoke`` and nothing else differs;
+    with one, the same run is iterated and its progress published as it
+    happens. Lock scope, drafts, and the single-transaction persist are the
+    same either way."""
     turn_id = str(uuid.uuid4())
     started = time.perf_counter()
     view: HistoryView
@@ -745,10 +850,13 @@ async def _run_turn(
             if card:
                 seed["memories"] = [fact.content for fact in card]
 
-            final = await _get_orchestrator_graph().ainvoke(
-                seed,
-                config={"recursion_limit": _orchestrator_recursion_limit()},
-            )
+            config = {"recursion_limit": _orchestrator_recursion_limit()}
+            if events is None:
+                final = await _get_orchestrator_graph().ainvoke(seed, config=config)
+            else:
+                final = await _run_graph_with_events(
+                    _get_orchestrator_graph(), seed, config, events
+                )
             reply = str(final.get("reply") or "")
             outcome = TurnOutcome(final.get("outcome") or TurnOutcome.DIRECT)
             runs: list[WorkflowResult] = list(final.get("runs") or [])
@@ -892,11 +1000,17 @@ async def _run_turn(
         outcome=outcome,
         runs=runs,
         workflow=workflow,
+        pending_request_id=(
+            UUID(str(pending_request_id)) if pending_request_id else None
+        ),
     )
 
 
 async def start_conversation(
-    tenant_id: str, message: str, user_id: Optional[str] = None
+    tenant_id: str,
+    message: str,
+    user_id: Optional[str] = None,
+    events: Optional[TurnEventSink] = None,
 ) -> ConversationTurnResult:
     """Create the header implicitly (CR decision 5) and run the first turn.
 
@@ -906,7 +1020,11 @@ async def start_conversation(
 
     422-equivalent (``InvalidMessageError``) before anything is stored;
     infrastructure failures raise the single user-meaningful error.
-    """
+
+    With an event sink (test-frontend A6) the turn streams; ``accepted``
+    is published the moment the header exists — before the turn starts —
+    so a reader holds the new conversation id come what may. A blank
+    message or a failed creation raises before any event."""
     _validate_message(message)
     try:
         header = await records._create_conversation(tenant_id, user_id)
@@ -915,21 +1033,28 @@ async def start_conversation(
             "conversation creation failed (tenant=%s)", tenant_id
         )
         raise ConversationUnavailableError(_UNAVAILABLE_DETAIL) from error
-    return await _run_turn(tenant_id, header.id, message)
+    if events is not None:
+        events("accepted", {"conversation_id": str(header.id)})
+    return await _run_turn(tenant_id, header.id, message, events)
 
 
 async def send_message(
-    tenant_id: str, conversation_id: Union[str, UUID], message: str
+    tenant_id: str,
+    conversation_id: Union[str, UUID],
+    message: str,
+    events: Optional[TurnEventSink] = None,
 ) -> ConversationTurnResult:
     """One serialized turn on an existing conversation.
 
     Unknown, malformed, and cross-tenant ids raise the byte-identical
     ``ConversationNotFoundError`` (no oracle, CR-R12); bad messages the
     ``InvalidMessageError``; infrastructure the single error (CR-N1).
-    """
+    ``events`` is the optional turn-event sink (test-frontend A6) — the
+    streaming entry point publishes ``accepted`` itself, since the caller
+    already named the conversation."""
     _validate_message(message)
     return await _run_turn(
-        tenant_id, _coerce_conversation_id(conversation_id), message
+        tenant_id, _coerce_conversation_id(conversation_id), message, events
     )
 
 
