@@ -45,6 +45,18 @@ lock is the one declared additive T2 accessor (``conversation_turn_lock``).
 Logs carry ids and statuses only — never message text, replies, workflow
 payloads, plan/todo content, or memory-fact content (CR-N4/PE-N4, extended
 by LM-N2); ``turn_id`` (the envelope ``run_id``) is the correlation key.
+The turn line ends with the history's counts — ``history_tokens``,
+``ledger``, ``summary``, ``capped`` (conversation-compaction).
+
+The conversation-compaction write half also lives here, as one call: after
+the turn commits and its lock releases, the service asks
+``schedule_compaction`` (``application/compaction.py``) whether older turns
+have aged out of the verbatim tail; if so a fire-and-forget task folds them
+into the summary stored on the ``conversations`` header. It is a separate
+task with its own reference set, its own swallow point and — unlike
+extraction — no advisory lock and no pool connection across its model call.
+The transcript stays the append-only record of truth; summaries never
+appear in it or in ``GET /messages``.
 
 The long-term-memory write half (LM v1) also lives here: after a
 successful non-anonymous turn the service schedules a fire-and-forget
@@ -71,7 +83,11 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel, Field
 
-from app.application.compaction import HistoryView, build_history
+from app.application.compaction import (
+    HistoryView,
+    build_history,
+    schedule_compaction,
+)
 from app.domain import conversations as records
 from app.domain import memories
 from app.domain import plans
@@ -847,6 +863,13 @@ async def _run_turn(
         int(view.summary_used),
         int(view.capped),
     )
+    # Conversation-compaction write half: now that the turn is committed and
+    # the turn lock is released, decide whether older turns have aged out of
+    # the verbatim tail and, if so, start the fire-and-forget summarization
+    # (its own swallow point — never raises, never holds the turn lock or a
+    # pool connection across its model call). The view is the one already
+    # built — no re-render.
+    schedule_compaction(tenant_id, conversation_id, view, header.summary_through_seq)
     # Long-term memory write half (LM A4): schedule the fire-and-forget
     # extraction now that the turn is committed and the turn lock released
     # — one scheduling point covers both entry points (start_conversation
