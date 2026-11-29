@@ -16,7 +16,8 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.domain.enums import TurnOutcome
-from app.graphs.orchestrator.events import stream_reply
+from app.graphs.base.state import WorkflowStatus
+from app.graphs.orchestrator.events import emit_progress, stream_reply
 from app.graphs.orchestrator.state import OrchestratorState
 from app.graphs.runtime import run_workflow
 
@@ -90,9 +91,22 @@ async def run_workflow_node(state: OrchestratorState) -> dict[str, Any]:
     """
     classification = state.get("classification") or {}
     workflow = classification.get("workflow")
+    # Progress events (test-frontend A5): announced around the facade call,
+    # so a streaming client sees the run start and land. No ``step`` on this
+    # path — the step number belongs to a plan.
+    emit_progress("workflow_started", {"workflow": workflow})
     result = await run_workflow(
         workflow, state["tenant_id"], classification.get("workflow_input") or {}
     )
+    emit_progress(
+        "workflow_finished", {"workflow": workflow, "status": result.status.value}
+    )
+    if result.status == WorkflowStatus.PENDING_APPROVAL:
+        # A pause is a finished run first, then a pending approval.
+        emit_progress(
+            "approval_pending",
+            {"workflow": workflow, "request_id": result.request_id},
+        )
     logger.info(
         "workflow path tenant=%s turn_id=%s workflow=%s status=%s",
         state["tenant_id"],

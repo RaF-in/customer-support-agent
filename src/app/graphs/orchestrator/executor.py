@@ -59,6 +59,7 @@ from pydantic import BaseModel, PrivateAttr
 
 from app.domain.enums import PlanStatus, TodoStatus, TurnOutcome
 from app.graphs.base.state import WorkflowResult, WorkflowStatus
+from app.graphs.orchestrator.events import emit_progress
 from app.graphs.orchestrator.state import OrchestratorState
 from app.graphs.runtime import run_workflow
 from app.infrastructure.llm.factory import get_chat_model
@@ -442,7 +443,21 @@ async def executor_node(state: OrchestratorState) -> dict[str, Any]:
         }
         resolved = _resolve_placeholders(target["input"], outputs)
         settle_todo(number, TodoStatus.IN_PROGRESS)
+        # Progress events (test-frontend A5): only a step that actually
+        # runs a workflow announces itself — every early return above ran
+        # nothing and emits nothing.
+        emit_progress(
+            "workflow_started", {"workflow": target["workflow"], "step": number}
+        )
         result = await run_workflow(target["workflow"], tenant_id, resolved)
+        emit_progress(
+            "workflow_finished",
+            {
+                "workflow": target["workflow"],
+                "step": number,
+                "status": result.status.value,
+            },
+        )
         new_runs.append(result)
         target["resolved_input"] = resolved
         logger.info(
@@ -466,6 +481,16 @@ async def executor_node(state: OrchestratorState) -> dict[str, Any]:
                 }
             )
         if result.status == WorkflowStatus.PENDING_APPROVAL:
+            # A pause is a finished run first (above), then a pending
+            # approval naming the request.
+            emit_progress(
+                "approval_pending",
+                {
+                    "workflow": target["workflow"],
+                    "step": number,
+                    "request_id": result.request_id,
+                },
+            )
             pause["request_id"] = result.request_id
             return _dump(
                 {
