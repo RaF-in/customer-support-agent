@@ -110,6 +110,12 @@ export interface ChatStreamState {
   log: LogEntry[];
   /** Start the conversation, or send one more message to it. */
   send: (message: string) => Promise<void>;
+  /**
+   * How many turns of this page session ended waiting on an approval. It
+   * changes exactly when a turn pauses, so whatever shows the approval
+   * queue can reload then.
+   */
+  approvalTurns: number;
 }
 
 /** The progress strip's cap (ARCH "Client-side turn state"). */
@@ -215,6 +221,8 @@ export function useChatStream(tenantId: string, userId: string): ChatStreamState
   const [turn, setTurn] = useState<TurnState>(IDLE);
   const [progress, setProgress] = useState<ProgressEntry[]>([]);
   const [log, setLog] = useState<LogEntry[]>([]);
+  // Counted up whenever a turn ends waiting on an approval.
+  const [approvalTurns, setApprovalTurns] = useState(0);
 
   // The number of the conversation's latest turn (its place among the
   // user's messages); the turn in flight is the next one.
@@ -284,6 +292,7 @@ export function useChatStream(tenantId: string, userId: string): ChatStreamState
     setTurn(IDLE);
     setProgress([]);
     setLog([]);
+    setApprovalTurns(0);
   }, [identity]);
 
   const send = useCallback(
@@ -353,6 +362,10 @@ export function useChatStream(tenantId: string, userId: string): ChatStreamState
               break;
             case "done":
               terminal = true;
+              // The turn stopped for a human: a new request is in the queue.
+              if (event.pending_request_id !== null) {
+                setApprovalTurns((count) => count + 1);
+              }
               // The stored reply is authoritative over the pieces (A8).
               setTurn({
                 status: "stored",
@@ -406,5 +419,6 @@ export function useChatStream(tenantId: string, userId: string): ChatStreamState
     progress,
     log,
     send,
+    approvalTurns,
   };
 }

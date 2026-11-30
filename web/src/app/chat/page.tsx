@@ -8,16 +8,22 @@
  * is the `c` query parameter of the URL, so reopening the page — after a
  * disconnect, or after leaving mid-turn — shows what the server persisted.
  *
+ * The approvals panel sits on the right (R9): deciding a request is one
+ * non-streaming request (A13), after which the transcript is reloaded —
+ * the decision's outcome lands in the open conversation.
+ *
  * The page body is keyed by the tenant and the user id: changing either
  * in the top bar remounts it, which clears the conversation and removes
  * `?c=` from the URL (ARCH page behaviour). A blank tenant sends nothing
  * (developer decision 5).
  */
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
+import { useApprovals } from "@/hooks/useApprovals";
 import { useChatStream } from "@/hooks/useChatStream";
 import { useTenant } from "@/hooks/useTenant";
 import { useUserId } from "@/components/TopBar";
+import ApprovalsPanel from "@/components/ApprovalsPanel";
 import ErrorBanner from "@/components/ErrorBanner";
 import EventLog from "@/components/EventLog";
 import Transcript from "@/components/Transcript";
@@ -39,6 +45,14 @@ function Conversation({ tenantId, userId }: { tenantId: string; userId: string }
   const [draft, setDraft] = useState("");
   const streaming = chat.turn.status === "streaming";
   const blank = tenantId === "";
+  // A turn that stops for an approval puts a request in the queue: the
+  // panel reads the queue again when that happens.
+  const approvals = useApprovals(tenantId, chat.approvalTurns);
+  // A decision ends the pause a reply is waiting on: read the transcript again.
+  const { conversationId, reloadTranscript } = chat;
+  const afterDecision = useCallback(() => {
+    if (conversationId !== null) reloadTranscript();
+  }, [conversationId, reloadTranscript]);
 
   return (
     <div>
@@ -113,19 +127,26 @@ function Conversation({ tenantId, userId }: { tenantId: string; userId: string }
         ) : null}
       </div>
 
-      <div className="mt-4 space-y-6">
-        {chat.conversationId === null &&
-        chat.transcript === null &&
-        chat.turn.status === "idle" ? (
-          <p className="text-neutral-600">No conversation yet — send a message to start one.</p>
-        ) : null}
-        <Transcript
-          messages={chat.transcript?.messages ?? null}
-          loading={chat.transcriptLoading}
-          turn={chat.turn}
-        />
-        <TurnProgress progress={chat.progress} streaming={streaming} />
-        <EventLog log={chat.log} streaming={streaming} />
+      {/* From 1024 px: the conversation on the left, the approvals panel
+          on the right. Below that, one column in DOM order. */}
+      <div className="mt-4 grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
+        <div className="min-w-0 space-y-6">
+          {chat.conversationId === null &&
+          chat.transcript === null &&
+          chat.turn.status === "idle" ? (
+            <p className="text-neutral-600">No conversation yet — send a message to start one.</p>
+          ) : null}
+          <Transcript
+            messages={chat.transcript?.messages ?? null}
+            loading={chat.transcriptLoading}
+            turn={chat.turn}
+          />
+          <TurnProgress progress={chat.progress} streaming={streaming} />
+          <EventLog log={chat.log} streaming={streaming} />
+        </div>
+        <div className="min-w-0 lg:self-start">
+          <ApprovalsPanel approvals={approvals} onDecided={afterDecision} />
+        </div>
       </div>
     </div>
   );
