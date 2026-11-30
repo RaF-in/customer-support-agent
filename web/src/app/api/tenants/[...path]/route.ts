@@ -30,7 +30,7 @@ async function passThrough(request: Request, context: RouteContext): Promise<Res
   try {
     return await forwardToBackend(request, upstreamPath);
   } catch (error) {
-    if (error instanceof BackendUnreachableError) return backendUnreachableResponse;
+    if (error instanceof BackendUnreachableError) return backendUnreachableResponse();
     throw error;
   }
 }

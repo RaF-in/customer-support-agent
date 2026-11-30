@@ -215,6 +215,13 @@ export interface TurnStreamEvent {
 
 export type TurnStreamItem = TurnStreamEvent | SseEnd;
 
+/**
+ * One wire block as a typed event. The wire form is `event: <name>` then
+ * `data: <JSON>` (ARCH TurnEvent): the name is the `event:` line, and the
+ * `data:` object holds that event's fields and nothing else — so the typed
+ * event is the name plus the fields. `raw` is the `data:` line's JSON as it
+ * arrived.
+ */
 function parseEvent(item: { event: string; data: string }): TurnStreamEvent {
   let parsed: unknown;
   try {
@@ -224,16 +231,14 @@ function parseEvent(item: { event: string; data: string }): TurnStreamEvent {
       cause: error,
     });
   }
-  if (
-    !parsed ||
-    typeof parsed !== "object" ||
-    !("event" in parsed) ||
-    parsed.event !== item.event ||
-    !EVENT_NAMES.has(item.event)
-  ) {
+  if (!parsed || typeof parsed !== "object" || !EVENT_NAMES.has(item.event)) {
     throw new Error(`unexpected event on the turn stream: ${item.event}`);
   }
-  return { kind: "event", event: parsed as TurnEvent, raw: item.data };
+  return {
+    kind: "event",
+    event: { event: item.event, ...(parsed as object) } as TurnEvent,
+    raw: item.data,
+  };
 }
 
 /**

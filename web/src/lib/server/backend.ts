@@ -45,14 +45,21 @@ const DROPPED_RESPONSE_HEADERS = [
   "transfer-encoding",
 ];
 
-/** The 502 response, as a constant: it is the same bytes every time. */
-export const backendUnreachableResponse: Response = new Response(
-  JSON.stringify({ detail: BACKEND_UNREACHABLE_DETAIL }),
-  {
-    status: 502,
-    headers: { "Content-Type": "application/json" },
-  },
-);
+/**
+ * The 502 response: the same bytes every time, but a fresh `Response`
+ * each call — a response body can be read once, so one shared instance
+ * would carry its JSON to the first caller and an empty body to every
+ * later one.
+ */
+export function backendUnreachableResponse(): Response {
+  return new Response(
+    JSON.stringify({ detail: BACKEND_UNREACHABLE_DETAIL }),
+    {
+      status: 502,
+      headers: { "Content-Type": "application/json" },
+    },
+  );
+}
 
 /**
  * Forward one request to `${API_BASE_URL}${upstreamPath}` with the same
