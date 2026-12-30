@@ -16,10 +16,6 @@
   <a href="docs/REFERENCE.md"><img src="https://img.shields.io/badge/Full%20reference-0b1a30?style=for-the-badge" alt="Full reference"></a>
 </p>
 
-<!-- TODO (Rafin): add a demo here, then delete this comment.
-<p align="center"><img src="docs/images/demo.gif" alt="Demo: asking a question and approving a refund" width="90%"></p>
--->
-
 ## What it does
 
 - **Answers from your documents.** Upload PDF, Word or text files, including scanned PDFs through OCR. The agent checks its own answers against the source before replying.
@@ -28,19 +24,6 @@
 - **Remembers customers.** Lasting facts, such as a preferred payment method, carry over to later conversations.
 - **Keeps tenants apart.** Each company's documents, conversations and memory are isolated.
 - **Streams its replies.** The web app shows each reply as it is written, with live progress.
-
-<!-- TODO (Rafin): add two screenshots, then delete this comment.
-<table>
-  <tr>
-    <td width="50%"><img src="docs/images/chat.png" alt="Streaming chat"></td>
-    <td width="50%"><img src="docs/images/approval.png" alt="Approval request"></td>
-  </tr>
-  <tr>
-    <td align="center">Streaming chat with live progress</td>
-    <td align="center">A refund waiting for approval</td>
-  </tr>
-</table>
--->
 
 ## Architecture
 
